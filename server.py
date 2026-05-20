@@ -1,3 +1,4 @@
+import argparse
 import asyncio
 import pickle
 import random
@@ -5,10 +6,13 @@ import time
 import sys
 import websockets
 
-HOST = "localhost"
-PORT = 8765
-MATRIX_N = 300 # NxN matrices
-STALE_SEC = 10.0
+def parse_args():
+    parser = argparse.ArgumentParser(description="Distributed matrix multiplication server")
+    parser.add_argument("--host", default="localhost", help="Host to bind to (default: localhost)")
+    parser.add_argument("--port", default=8765, type=int, help="Port to bind to (default: 8765)")
+    parser.add_argument("--matrix-n", default=300,  type=int, help="Matrix dimension NxN (default: 300)")
+    parser.add_argument("--stale-sec", default=10.0, type=float, help="Seconds before re-queuing an in-flight row (default: 10.0)")
+    return parser.parse_args()
 
 def make_matrices(n: int):
     rng = random.Random()
@@ -24,10 +28,11 @@ def progress_bar(done: int, total: int, width: int = 45) -> str:
     return f"[{bar}] {pct:5.1f}%  {done}/{total} rows"
 
 class WorkManager:
-    def __init__(self, A, B):
+    def __init__(self, A, B, stale_sec):
         self.A = A
         self.B = B
         self.n = len(A)
+        self.stale_sec = stale_sec
         self._lock = asyncio.Lock()
         self._pending = list(range(self.n)) # rows not yet assigned
         self._inflight = {} # row -> (client_id, timestamp)
@@ -61,7 +66,7 @@ class WorkManager:
         now   = time.monotonic()
         stale = [
             row for row, (_, ts) in self._inflight.items()
-            if now - ts > STALE_SEC and row not in self._done
+            if now - ts > self.stale_sec and row not in self._done
         ]
         for row in stale:
             del self._inflight[row]
@@ -110,26 +115,28 @@ async def client_handler(ws, wm: WorkManager, connected: set):
         print(f"\n  Client disconnected [{cid}] (total: {len(connected)})", flush=True)
 
 async def main():
-    print(f"  Generating {MATRIX_N}x{MATRIX_N} matrices...", flush=True)
-    A, B = make_matrices(MATRIX_N)
-    wm = WorkManager(A, B)
+    args = parse_args()
+    
+    print(f"  Generating {args.matrix_n}x{args.matrix_n} matrices...", flush=True)
+    A, B = make_matrices(args.matrix_n)
+    wm = WorkManager(A, B, stale_sec=args.stale_sec)
 
-    print(f"  {MATRIX_N} work units ready\n")
-    print(f"  Listening on ws://{HOST}:{PORT}")
-    print(f"  {progress_bar(0, MATRIX_N)}", end="", flush=True)
+    print(f"  {args.matrix_n} work units ready\n")
+    print(f"  Listening on ws://{args.host}:{args.port}")
+    print(f"  {progress_bar(0, args.matrix_n)}", end="", flush=True)
 
     connected: set[str] = set()
 
     async def handler(ws):
         await client_handler(ws, wm, connected)
 
-    async with websockets.serve(handler, HOST, PORT):
+    async with websockets.serve(handler, args.host, args.port):
         while not wm.is_complete():
             await asyncio.sleep(0.3)
 
     result = wm.result_matrix()
-    preview = min(4, MATRIX_N)
-    print(f"  Result matrix [{MATRIX_N}x{MATRIX_N}] - top-left {preview}x{preview} corner:")
+    preview = min(4, args.matrix_n)
+    print(f"  Result matrix [{args.matrix_n}x{args.matrix_n}] - top-left {preview}x{preview} corner:")
     for r in result[:preview]:
         print("    " + "  ".join(f"{v:9.3f}" for v in r[:preview]))
     print()

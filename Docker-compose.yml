@@ -1,0 +1,15 @@
+services:
+  server:
+    build: .
+    command: python server.py --matrix-n 500
+    ports:
+      - "8765:8765"
+
+  client:
+    build: .
+    command: python client.py ws://server:8765
+    depends_on:
+      - server
+    restart: on-failure
+    deploy:
+      replicas: 4
