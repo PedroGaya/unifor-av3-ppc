@@ -33,10 +33,11 @@ class WorkManager:
         self.B = B
         self.n = len(A)
         self.stale_sec = stale_sec
-        self._lock = asyncio.Lock()
-        self._pending = list(range(self.n)) # rows not yet assigned
+        self._lock     = asyncio.Lock()
+        self._pending  = list(range(self.n)) # rows not yet assigned
         self._inflight = {} # row -> (client_id, timestamp)
-        self._done = {} # row -> result row
+        self._done     = {} # row -> result row
+        self._started  = None # monotonic time of first request received
 
     def is_complete(self) -> bool:
         return len(self._done) == self.n
@@ -44,8 +45,13 @@ class WorkManager:
     def progress(self):
         return len(self._done), self.n
 
+    def wall_ms(self) -> float:
+        return (time.monotonic() - self._started) * 1000 # type: ignore
+
     async def acquire_row(self, client_id: str):
         async with self._lock:
+            if self._started is None:
+                self._started = time.monotonic()
             self._reclaim_stale()
             if not self._pending:
                 return None
@@ -106,7 +112,7 @@ async def client_handler(ws, wm: WorkManager, connected: set):
                 done, total = wm.progress()
                 print(f"\r  {progress_bar(done, total)}", end="", flush=True)
                 if wm.is_complete():
-                    print("\n\n     Done.\n", flush=True)
+                    print(f"\n\n     Done.\n  wall time: {wm.wall_ms():.0f}ms\n", flush=True)
 
     except websockets.exceptions.ConnectionClosed:
         pass
